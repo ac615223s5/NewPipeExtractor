@@ -178,7 +178,8 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
                         .getObject("header"))
                 .orElse(null), channelIds);
 
-        return new InfoItemsPage<>(collector, nextPage, sortingOptions);
+        return new InfoItemsPage<>(collector.getItems(), nextPage, sortingOptions,
+                collector.getErrors());
     }
 
     @Override

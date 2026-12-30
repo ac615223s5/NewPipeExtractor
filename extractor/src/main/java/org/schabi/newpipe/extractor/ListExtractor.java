@@ -111,7 +111,7 @@ public abstract class ListExtractor<R extends InfoItem> extends Extractor {
          * @see Page
          */
         @Nullable
-        private Map<String, Page> sortOptionPages;
+        private final Map<String, Page> sortOptionPages;
 
         /**
          * Errors that happened during the extraction
@@ -123,10 +123,10 @@ public abstract class ListExtractor<R extends InfoItem> extends Extractor {
             this(collector.getItems(), nextPage, null, collector.getErrors());
         }
 
-        public InfoItemsPage(final InfoItemsCollector<T, ?> collector,
+        public InfoItemsPage(final List<T> itemsList,
                              @Nullable final Page nextPage,
-                             @Nullable final Map<String, Page> sortOptionPages) {
-            this(collector.getItems(), nextPage, sortOptionPages, collector.getErrors());
+                             final List<Throwable> errors) {
+            this(itemsList, nextPage, null, errors);
         }
 
         public InfoItemsPage(final List<T> itemsList,
