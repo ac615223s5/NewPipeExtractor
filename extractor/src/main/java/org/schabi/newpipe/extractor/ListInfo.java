@@ -1,7 +1,6 @@
 package org.schabi.newpipe.extractor;
 
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
-import org.schabi.newpipe.extractor.utils.Pair;
 
 import java.util.List;
 import java.util.Map;

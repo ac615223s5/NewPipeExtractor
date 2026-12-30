@@ -17,18 +17,16 @@ import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.localization.TimeAgoParser;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelTabLinkHandlerFactory;
-import org.schabi.newpipe.extractor.utils.JsonUtils;
-import org.schabi.newpipe.extractor.utils.Pair;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.getChannelResponse;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.resolveChannelId;
@@ -174,10 +172,11 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
         final List<String> channelIds = List.of(channelName, channelUrl, verifiedStatus.toString());
         final Page nextPage = getNextPageFrom(continuation, channelIds);
 
-        final Map<String, Page> sortingOptions = getSortChipContinuations(tab.get()
-                .getObject("content")
-                .getObject("richGridRenderer")
-                .getObject("header"), channelIds);
+        final Map<String, Page> sortingOptions = getSortChipContinuations(tab
+                .map(tabRenderer -> tabRenderer.getObject("content")
+                        .getObject("richGridRenderer")
+                        .getObject("header"))
+                .orElse(null), channelIds);
 
         return new InfoItemsPage<>(collector, nextPage, sortingOptions);
     }
@@ -198,17 +197,13 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
 
         final JsonObject sectionListContinuation = ajaxJson.getArray("onResponseReceivedActions")
                 .streamAsJsonObjects()
-                .filter(jsonObject ->
-                        jsonObject.has("appendContinuationItemsAction") ||
-                        (jsonObject.has("reloadContinuationItemsCommand") &&
-                                Objects.equals(jsonObject
-                            .getObject("reloadContinuationItemsCommand").getString("slot"),
-                            "RELOAD_CONTINUATION_SLOT_BODY"))
-                )
-                .map(jsonObject -> jsonObject.getObject(
-                        "appendContinuationItemsAction", jsonObject
+                .filter(jsonObject -> jsonObject.has("appendContinuationItemsAction")
+                        // Sort continuations replace the tab body instead of appending to it
+                        || "RELOAD_CONTINUATION_SLOT_BODY".equals(jsonObject
                                 .getObject("reloadContinuationItemsCommand")
-                ))
+                                .getString("slot")))
+                .map(jsonObject -> jsonObject.getObject("appendContinuationItemsAction",
+                        jsonObject.getObject("reloadContinuationItemsCommand")))
                 .findFirst()
                 .orElse(new JsonObject());
 
@@ -570,74 +565,76 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
                 channelIds, null, body);
     }
 
+    /**
+     * Get the continuations of the sort options of a tab, keyed by their lowercase name.
+     *
+     * <p>
+     * Sorting is optional, so options which cannot be parsed are skipped instead of failing the
+     * extraction of the whole tab.
+     * </p>
+     */
     @Nullable
-    private Map<String, Page> getSortChipContinuations(final JsonObject header,
-                                                       final List<String> channelIds) {
+    private Map<String, Page> getSortChipContinuations(@Nullable final JsonObject header,
+                                                       @Nonnull final List<String> channelIds)
+            throws IOException, ExtractionException {
         if (isNullOrEmpty(header)) {
             return null;
         }
 
-        return header
-                .getObject("chipBarViewModel")
+        final Map<String, Page> sortOptions = new LinkedHashMap<>();
+        for (final JsonObject chip : header.getObject("chipBarViewModel")
                 .getArray("chips")
                 .streamAsJsonObjects()
-                .map(chipObj -> chipObj.getObject("chipViewModel"))
-                .flatMap(chip -> {
-                    try {
-                        return getContinuationFromSortChip(chip).stream();
-                    } catch (ExtractionException e) {
-                        return null;
-                    }
-                })
-                .filter(Objects::nonNull)
-                .map(v -> {
-                    try {
-                        return new Pair<>(v.getFirst().toLowerCase(), buildNextPage(v.getSecond(), channelIds));
-                    } catch (final Exception ignored) {
-                       return null;
-                    }
-                })
-                .filter(Objects::nonNull)
-                .collect(Collectors.toMap(Pair::getFirst, Pair::getSecond));
+                .map(chipObject -> chipObject.getObject("chipViewModel"))
+                .toList()) {
+            final JsonObject command = chip.getObject("tapCommand")
+                    .getObject("innertubeCommand");
+            if (command.has("continuationCommand")) {
+                addSortOption(sortOptions, chip.getString("text"), command, channelIds);
+                continue;
+            }
+
+            // Some channels group the sort options in a dropdown menu
+            for (final JsonObject item : command.getObject("showSheetCommand")
+                    .getObject("panelLoadingStrategy")
+                    .getObject("inlineContent")
+                    .getObject("sheetViewModel")
+                    .getObject("content")
+                    .getObject("listViewModel")
+                    .getArray("listItems")
+                    .streamAsJsonObjects()
+                    .map(listItem -> listItem.getObject("listItemViewModel"))
+                    .toList()) {
+                final JsonObject itemCommand = item.getObject("rendererContext")
+                        .getObject("commandContext")
+                        .getObject("onTap")
+                        .getObject("innertubeCommand")
+                        .getObject("commandExecutorCommand")
+                        .getArray("commands")
+                        .streamAsJsonObjects()
+                        .filter(subCommand -> subCommand.has("continuationCommand"))
+                        .findFirst()
+                        .orElse(null);
+                addSortOption(sortOptions, item.getObject("title").getString("content"),
+                        itemCommand, channelIds);
+            }
+        }
+        return sortOptions;
     }
 
-    private List<Pair<String, String>> getContinuationFromSortChip(final JsonObject chip)
-            throws ExtractionException {
-        if (isNullOrEmpty(chip)) {
-            return List.of();
+    private void addSortOption(@Nonnull final Map<String, Page> sortOptions,
+                               @Nullable final String name,
+                               @Nullable final JsonObject command,
+                               @Nonnull final List<String> channelIds)
+            throws IOException, ExtractionException {
+        if (isNullOrEmpty(name) || isNullOrEmpty(command)) {
+            return;
         }
-
-        final JsonObject innertubeCommand = JsonUtils.getObject(chip,
-                "tapCommand.innertubeCommand");
-        if (innertubeCommand.has("continuationCommand")) {
-            final String text = chip.getString("text");
-            return List.of(new Pair<>(text, JsonUtils.getString(innertubeCommand,
-                    "continuationCommand.token")));
+        final String token = command.getObject("continuationCommand").getString("token");
+        if (!isNullOrEmpty(token)) {
+            sortOptions.putIfAbsent(name.toLowerCase(Locale.ROOT),
+                    buildNextPage(token, channelIds));
         }
-
-        return JsonUtils.getArray(innertubeCommand, "showSheetCommand.panelLoadingStrategy"
-                        + ".inlineContent.sheetViewModel.content.listViewModel.listItems")
-                .streamAsJsonObjects()
-                .map(obj -> {
-                    try {
-                        final JsonObject item = obj.getObject("listItemViewModel");
-                        final String title = JsonUtils.getString(item, "title.content");
-
-                        final String continuation = JsonUtils.getArray(item, "rendererContext"
-                                + ".commandContext.onTap.innertubeCommand.commandExecutorCommand"
-                                + ".commands")
-                                .streamAsJsonObjects()
-                                .filter(cmd -> cmd.has("continuationCommand"))
-                                .findAny()
-                                .orElseThrow()
-                                .getObject("continuationCommand")
-                                .getString("token");
-
-                        return new Pair<>(title, continuation);
-                    } catch (ParsingException e) {
-                        throw new RuntimeException(e);
-                    }
-                }).collect(Collectors.toList());
     }
 
     /**
